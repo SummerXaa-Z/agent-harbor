@@ -581,6 +581,7 @@ type mcpEnvelopeResponse struct {
 }
 
 type mcpResultPayload struct {
+	IsError           bool              `json:"isError"`
 	MetadataVersion   int               `json:"metadataVersion"`
 	CatalogDigest     string            `json:"catalogDigest"`
 	Tools             []mcpToolResponse `json:"tools"`

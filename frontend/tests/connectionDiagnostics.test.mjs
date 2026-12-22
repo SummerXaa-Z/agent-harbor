@@ -361,3 +361,14 @@ test("redesign environment checks resolve the probe endpoint from registered tar
 
   assert.match(envChecks, /const endpoint = resolveJourneyMcpEndpoint\(/);
 });
+
+test("go-live connection diagnostics probes targets via the gateway rather than directly from the browser", () => {
+  const hook = readFileSync(new URL("../src/hooks/useConnectionDiagnostics.ts", import.meta.url), "utf8");
+  const goLiveView = readFileSync(new URL("../src/redesign/views/user/GoLiveView.tsx", import.meta.url), "utf8");
+
+  assert.match(hook, /\bprobeTarget\(/);
+  assert.doesNotMatch(hook, /\bcheckMockMcpHealth\b/);
+  assert.doesNotMatch(hook, /\bdefaultMockMcpHealthUrl\b/);
+  assert.match(goLiveView, /\btargetProbeCapability\b/);
+  assert.match(goLiveView, /probeSupported/);
+});

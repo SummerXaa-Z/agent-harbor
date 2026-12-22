@@ -1,10 +1,10 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   checkApiHealth,
-  checkMockMcpHealth,
-  defaultMockMcpHealthUrl,
   fetchConsoleSession,
-  fetchManagementMcpToolsCatalog
+  fetchManagementMcpToolsCatalog,
+  probeTarget,
+  type HealthCheckResult
 } from "../api";
 import {
   buildConnectionDiagnosticRows,
@@ -18,13 +18,15 @@ import {
 interface UseConnectionDiagnosticsArgs {
   liveDataLoaded: boolean;
   loadError: string;
-  mcpEndpoint: string;
+  probeSupported: boolean;
+  targetId: string;
 }
 
 export function useConnectionDiagnostics({
   liveDataLoaded,
   loadError,
-  mcpEndpoint
+  probeSupported,
+  targetId
 }: UseConnectionDiagnosticsArgs) {
   const [checking, setChecking] = useState(false);
   const [rows, setRows] = useState<ConnectionDiagnosticRow[]>([]);
@@ -33,14 +35,14 @@ export function useConnectionDiagnostics({
     return rows.length > 0 ? connectionDiagnosticsSummaryStatus(rows) : null;
   }, [rows]);
 
-  function reset() {
+  const reset = useCallback(() => {
     setRows([]);
     setCheckedAt(null);
-  }
+  }, []);
 
   const runIdRef = useRef(0);
 
-  async function run() {
+  const run = useCallback(async () => {
     // Re-running diagnostics must not let a slower earlier run overwrite the
     // newer rows or clear checking early.
     const runId = ++runIdRef.current;
@@ -49,7 +51,7 @@ export function useConnectionDiagnostics({
       const session = await fetchConsoleSession().catch(() => null);
       const [apiHealth, mcpHealth, mcpCatalog] = await Promise.all([
         checkApiHealth(),
-        checkMockMcpHealth(mockMcpHealthUrlFromEndpoint(mcpEndpoint)),
+        probeMcpHealth(targetId, probeSupported),
         fetchManagementMcpToolsCatalog()
           .then(managementMcpCatalogDiagnosticFromResult)
           .catch((error): ManagementMcpCatalogDiagnostic => ({
@@ -72,7 +74,7 @@ export function useConnectionDiagnostics({
         setChecking(false);
       }
     }
-  }
+  }, [liveDataLoaded, loadError, probeSupported, targetId]);
 
   return {
     checkedAt,
@@ -84,14 +86,27 @@ export function useConnectionDiagnostics({
   };
 }
 
-function mockMcpHealthUrlFromEndpoint(endpointValue: string) {
+// Probe the selected MCP target through the gateway API so the browser never
+// opens a direct connection to an upstream MCP server or a hardcoded local port.
+async function probeMcpHealth(targetId: string, probeSupported: boolean): Promise<HealthCheckResult> {
+  if (!probeSupported) {
+    return { status: "error", message: "target probe unsupported" };
+  }
+  const id = targetId.trim();
+  if (!id) {
+    return { status: "error", message: "no MCP target selected" };
+  }
   try {
-    const endpointUrl = new URL(endpointValue);
-    endpointUrl.pathname = "/healthz";
-    endpointUrl.search = "";
-    endpointUrl.hash = "";
-    return endpointUrl.toString();
-  } catch {
-    return defaultMockMcpHealthUrl;
+    const result = await probeTarget(id);
+    if (result.status === "ok") {
+      return { status: "ok", message: "ok" };
+    }
+    const detail = [result.errorCode?.trim(), result.message?.trim()].filter(Boolean).join(": ");
+    return { status: "error", message: detail || "target probe failed" };
+  } catch (error) {
+    return {
+      status: "error",
+      message: error instanceof Error ? error.message : "target probe failed"
+    };
   }
 }

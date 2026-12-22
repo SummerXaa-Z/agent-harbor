@@ -7,6 +7,8 @@ import { apiErrorPresentation } from "../model/apiErrorCategory";
 import {
   buildRuntimeValidationReadiness,
   classifyRuntimeValidationRun,
+  isGatewayDenial,
+  mcpProbeSucceeded,
   mcpToolCallPayload,
   mcpToolsListPayload,
   type RuntimeValidationBlocker,
@@ -64,47 +66,34 @@ export function useRuntimeValidation({
     const runPlan = { ...plan, runId: `ui-validation-${Date.now().toString(36)}` };
     setRunning(true);
     let callerKeyId = "";
+    let completedMessage = "";
     try {
       const callerKey = await createAgentKey(
         { agentId: runPlan.callerInstanceId, expiresInSeconds: 900, name: runtimeValidationKeyName },
         "",
       );
       callerKeyId = callerKey.id;
-      const toolList = await callMcpRpc(runPlan.targetId, mcpToolsListPayload(), callerKey.key, runPlan.runId, "", runPlan.subjectId);
-      let deniedStatus: number | null = null;
-      if (runPlan.blockedCapabilityKey) {
-        const deniedCall = await callMcpRpc(
-          runPlan.targetId,
-          mcpToolCallPayload(runPlan.blockedCapabilityKey),
-          callerKey.key,
-          runPlan.runId,
-          "",
-          runPlan.subjectId,
-        );
-        deniedStatus = deniedCall.status;
-      }
-      const allowedCall = await callMcpRpc(
-        runPlan.targetId,
-        mcpToolCallPayload(runPlan.allowedCapabilityKey),
-        callerKey.key,
-        runPlan.runId,
-        "",
-        runPlan.subjectId,
-      );
+      const probe = (body: unknown) => callMcpRpc(runPlan.targetId, body, callerKey.key, runPlan.runId, "", runPlan.subjectId);
+      const listRequest = mcpToolsListPayload();
+      const toolList = await probe(listRequest);
+      const deniedCall = runPlan.blockedCapabilityKey ? await probe(mcpToolCallPayload(runPlan.blockedCapabilityKey)) : null;
+      const allowedRequest = mcpToolCallPayload(runPlan.allowedCapabilityKey);
+      const allowedCall = await probe(allowedRequest);
       const outcome = classifyRuntimeValidationRun({
-        allowedOk: allowedCall.ok,
+        allowedOk: mcpProbeSucceeded(allowedRequest, allowedCall),
         allowedStatus: allowedCall.status,
         blockedCapabilityKey: runPlan.blockedCapabilityKey,
-        deniedStatus,
-        toolListOk: toolList.ok,
+        deniedStatus: deniedCall?.status ?? null,
+        toolListOk: mcpProbeSucceeded(listRequest, toolList),
         toolListStatus: toolList.status,
       });
-      if (outcome.kind === "toolListFailed") {
-        showToast(tx(t, "rd.golive.validationRpcUnexpected", { status: outcome.status }), "danger");
+      if (outcome.kind === "toolListFailed" || outcome.kind === "allowedFailed") {
+        const method = outcome.kind === "toolListFailed" ? listRequest.method : allowedRequest.method;
+        showToast(tx(t, "rd.golive.validationRpcUnexpected", { method, status: outcome.status }), "danger");
         return false;
       }
-      if (outcome.kind === "allowedFailed") {
-        showToast(tx(t, "rd.golive.validationRpcUnexpected", { status: outcome.status }), "danger");
+      if (deniedCall?.status === 403 && !isGatewayDenial(deniedCall)) {
+        showToast(tx(t, "rd.golive.validationRpcUnexpected", { method: "tools/call", status: 403 }), "danger");
         return false;
       }
       if (outcome.kind === "denyUnexpected") {
@@ -112,25 +101,26 @@ export function useRuntimeValidation({
           tx(t, "rd.golive.validationDeniedUnexpected", { capability: outcome.blockedCapabilityKey, status: outcome.deniedStatus }),
           "danger",
         );
-        showToast(tx(t, "rd.golive.validationDoneDenyMissing", { allowed: outcome.allowedStatus }));
         return true;
       }
-      showToast(
-        outcome.deniedStatus
-          ? tx(t, "rd.golive.validationDone", { allowed: outcome.allowedStatus, denied: outcome.deniedStatus })
-          : tx(t, "rd.golive.validationDoneNoDenied", { allowed: outcome.allowedStatus }),
-      );
+      completedMessage = outcome.deniedStatus
+        ? tx(t, "rd.golive.validationDone", { allowed: outcome.allowedStatus, denied: outcome.deniedStatus })
+        : tx(t, "rd.golive.validationDoneNoDenied", { allowed: outcome.allowedStatus });
       return true;
     } catch (error) {
       showToast(apiErrorPresentation(t, language, error, "error.permissionRuntimeValidationFailed").detail, "danger");
       return false;
     } finally {
       if (callerKeyId) {
+        let revoked = false;
         try {
-          await revokeAgentKey(callerKeyId, "");
+          const key = await revokeAgentKey(callerKeyId, "");
+          revoked = key.id === callerKeyId && Boolean(key.revokedAt);
         } catch {
-          // The key expires in 15 minutes on its own; the run already failed.
+          // A failed request leaves the key's revocation unconfirmed.
         }
+        if (!revoked) showToast(t("rd.golive.validationRevokeFailed"), "warning");
+        else if (completedMessage) showToast(completedMessage);
       }
       setRunning(false);
     }

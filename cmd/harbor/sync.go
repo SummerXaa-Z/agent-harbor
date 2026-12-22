@@ -39,10 +39,9 @@ func (e *syncRemoteError) Unwrap() error { return e.err }
 func cmdSync(args []string, stdout, stderr io.Writer) int {
 	flags := newFlagSet("sync", stderr)
 	clientFlags := addClientFlags(flags)
-	home, _ := os.UserHomeDir()
 	status := flags.Bool("status", false, "inspect local audit backlog without contacting the server")
 	replay := flags.Bool("replay", false, "replay retained events even if previously acknowledged")
-	spool := flags.String("spool", filepath.Join(home, ".harbor", "spool"), "wrapper audit spool directory")
+	spool := flags.String("spool", defaultSpoolDir(), "wrapper audit spool directory")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}

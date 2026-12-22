@@ -8,6 +8,8 @@ This project uses Keep a Changelog-style sections and semantic versioning for ta
 
 ### Added
 
+- Local spool inspection for `harbor audit`, `harbor why`, and `harbor review` (`--local` / `--spool DIR`), plus `--json` output on `why` and `review`, wrapper `toolName` aggregation in `review`, and explicit `outcome: "denied"` on denied wrapper spool records.
+
 - Read-only wrapper audit backlog status and a local indicator when an audit write failed.
 
 - Disposable stdio audit quickstart and explicit registry ID binding for automatic wrapper setup.

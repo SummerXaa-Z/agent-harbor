@@ -50,6 +50,9 @@ Build `cmd/harbor` and `cmd/harbor-wrap`, then wrap a configured stdio MCP serve
 
 ```bash
 harbor wrap add --wrap-bin /absolute/path/to/harbor-wrap --policy /absolute/path/to/harbor.yaml claude-code node_repl
+harbor audit --local
+harbor why --local <trace-id>
+harbor review --local
 harbor wrap remove claude-code node_repl
 ```
 

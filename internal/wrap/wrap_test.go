@@ -201,8 +201,8 @@ func TestWrapDeniesWithoutReachingTheChild(t *testing.T) {
 		t.Fatalf("deny data must carry policy/reason/auditId: %+v", data)
 	}
 	events := h.spoolEvents(t)
-	if len(events) != 1 || events[0].Decision != "denied" {
-		t.Fatalf("deny event missing: %+v", events)
+	if len(events) != 1 || events[0].Decision != "denied" || events[0].Outcome != "denied" {
+		t.Fatalf("deny event missing or outcome wrong: %+v", events)
 	}
 	if !strings.HasPrefix(events[0].ArgsDigest, "sha256:") || len(events[0].RiskFlags) == 0 {
 		t.Fatalf("denied event should carry the args digest and name risk flags: %+v", events[0])

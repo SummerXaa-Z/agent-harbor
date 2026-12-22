@@ -42,3 +42,18 @@ func TestAggregateReviewHandlesUnknownCapabilityIds(t *testing.T) {
 		t.Fatalf("unmapped ids fall back to target.id: %+v", aggregate.CapabilityUse)
 	}
 }
+
+func TestAggregateReviewUsesToolNameForWrapperTraces(t *testing.T) {
+	row := traceRow{
+		Source:    "wrap",
+		TargetID:  "node_repl",
+		ToolName:  "delete_temp",
+		Decision:  "allowed",
+		RiskFlags: []string{"delete"},
+		CallerID:  "claude-code",
+	}
+	aggregate := aggregateReview([]traceRow{row}, nil)
+	if aggregate.CapabilityUse["node_repl.delete_temp"] == nil || aggregate.CapabilityUse["node_repl.delete_temp"].Calls != 1 {
+		t.Fatalf("wrapper traces should aggregate by target.toolName: %+v", aggregate.CapabilityUse)
+	}
+}

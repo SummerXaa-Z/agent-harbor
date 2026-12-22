@@ -100,55 +100,132 @@ func capabilityNames(client *cliClient) map[string]string {
 }
 
 func capabilityKey(row traceRow, names map[string]string) string {
-	if row.CapabilityID == "" {
-		return "unknown"
+	if row.CapabilityID != "" {
+		if name, ok := names[row.CapabilityID]; ok {
+			return name
+		}
+		// Unmapped (stale capability rows): keep the target-qualified shape so
+		// aggregated keys stay consistent.
+		return row.TargetID + "." + row.CapabilityID
 	}
-	if name, ok := names[row.CapabilityID]; ok {
-		return name
+	if row.ToolName != "" {
+		return row.TargetID + "." + row.ToolName
 	}
-	// Unmapped (stale capability rows): keep the target-qualified shape so
-	// aggregated keys stay consistent.
-	return row.TargetID + "." + row.CapabilityID
+	return "unknown"
+}
+
+type reviewJSONReport struct {
+	Days         int                   `json:"days"`
+	TotalCalls   int                   `json:"totalCalls"`
+	DeniedCalls  int                   `json:"deniedCalls"`
+	Capabilities []reviewJSONCapReport `json:"capabilities"`
+	Suggestions  []string              `json:"suggestions"`
+}
+
+type reviewJSONCapReport struct {
+	Capability string   `json:"capability"`
+	Calls      int      `json:"calls"`
+	Denied     int      `json:"denied"`
+	RiskFlags  []string `json:"riskFlags,omitempty"`
 }
 
 func cmdReview(args []string, stdout, stderr io.Writer) int {
 	flags := newFlagSet("review", stderr)
 	clientFlags := addClientFlags(flags)
+	spoolFlags := addSpoolFlags(flags)
 	days := flags.Int("days", 7, "window length in days")
+	jsonOut := flags.Bool("json", false, "raw JSON output")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	client := clientFromFlags(clientFlags)
-	query := url.Values{}
-	query.Set("limit", "500")
-	query.Set("since", time.Now().AddDate(0, 0, -*days).UTC().Format(time.RFC3339))
-	envelope, err := client.getJSON("/api/v1/audit/traces?" + query.Encode())
+	if len(flags.Args()) != 0 {
+		fmt.Fprintln(stderr, "harbor review: unexpected arguments")
+		return 2
+	}
+	if *days <= 0 {
+		fmt.Fprintln(stderr, "harbor review: --days must be positive")
+		return 2
+	}
+	spoolDir, useLocal, err := resolveSpoolSource(flags, spoolFlags)
 	if err != nil {
 		fmt.Fprintf(stderr, "harbor review: %v\n", err)
-		return 4
+		return 2
 	}
-	if envelope.Error != "" {
-		fmt.Fprintf(stderr, "harbor review: %s: %s\n", envelope.Error, envelope.Message)
-		if envelope.Code == http.StatusForbidden {
-			return 3
-		}
-		return 4
-	}
+	since := time.Now().AddDate(0, 0, -*days).UTC()
 	var rows []traceRow
-	if err := json.Unmarshal(envelope.Data, &rows); err != nil {
-		fmt.Fprintf(stderr, "harbor review: decode traces: %v\n", err)
-		return 4
+	var capNames map[string]string
+	if useLocal {
+		snap, err := loadLocalSpoolTraces(spoolDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "harbor review: %v\n", err)
+			return 2
+		}
+		warnedDegraded := false
+		warnLocalSpoolHealth(stderr, snap, &warnedDegraded, true)
+		rows = make([]traceRow, 0, len(snap.rows))
+		for _, row := range snap.rows {
+			if !row.CreatedAt.Before(since) {
+				rows = append(rows, row)
+			}
+		}
+	} else {
+		client := clientFromFlags(clientFlags)
+		query := url.Values{}
+		query.Set("limit", "500")
+		query.Set("since", since.Format(time.RFC3339))
+		envelope, err := client.getJSON("/api/v1/audit/traces?" + query.Encode())
+		if err != nil {
+			fmt.Fprintf(stderr, "harbor review: %v\n", err)
+			return 4
+		}
+		if envelope.Error != "" {
+			fmt.Fprintf(stderr, "harbor review: %s: %s\n", envelope.Error, envelope.Message)
+			if envelope.Code == http.StatusForbidden {
+				return 3
+			}
+			return 4
+		}
+		if err := json.Unmarshal(envelope.Data, &rows); err != nil {
+			fmt.Fprintf(stderr, "harbor review: decode traces: %v\n", err)
+			return 4
+		}
+		capNames = capabilityNames(client)
 	}
-	aggregate := aggregateReview(rows, capabilityNames(client))
+	aggregate := aggregateReview(rows, capNames)
 
-	fmt.Fprintf(stdout, "last %d day(s): %d call(s), %d denied\n\n", *days, aggregate.TotalCalls, aggregate.DeniedCalls)
 	names := make([]string, 0, len(aggregate.CapabilityUse))
 	for name := range aggregate.CapabilityUse {
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool {
-		return aggregate.CapabilityUse[names[i]].Calls > aggregate.CapabilityUse[names[j]].Calls
+		if aggregate.CapabilityUse[names[i]].Calls != aggregate.CapabilityUse[names[j]].Calls {
+			return aggregate.CapabilityUse[names[i]].Calls > aggregate.CapabilityUse[names[j]].Calls
+		}
+		return names[i] < names[j]
 	})
+	suggestions := aggregate.suggestions()
+	if *jsonOut {
+		report := reviewJSONReport{
+			Days:         *days,
+			TotalCalls:   aggregate.TotalCalls,
+			DeniedCalls:  aggregate.DeniedCalls,
+			Capabilities: make([]reviewJSONCapReport, 0, len(names)),
+			Suggestions:  suggestions,
+		}
+		for _, name := range names {
+			use := aggregate.CapabilityUse[name]
+			report.Capabilities = append(report.Capabilities, reviewJSONCapReport{
+				Capability: name,
+				Calls:      use.Calls,
+				Denied:     use.Denied,
+				RiskFlags:  sortedFlagList(use.RiskFlags),
+			})
+		}
+		fmt.Fprintln(stdout, string(mustMarshal(report)))
+		return 0
+	}
+
+	fmt.Fprintf(stdout, "last %d day(s): %d call(s), %d denied\n\n", *days, aggregate.TotalCalls, aggregate.DeniedCalls)
 	for _, name := range names {
 		use := aggregate.CapabilityUse[name]
 		flag := ""
@@ -157,7 +234,7 @@ func cmdReview(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "  %-40s %4d call(s), %d denied%s\n", name, use.Calls, use.Denied, flag)
 	}
-	if suggestions := aggregate.suggestions(); len(suggestions) > 0 {
+	if len(suggestions) > 0 {
 		fmt.Fprintf(stdout, "\nsuggested deny candidates (append to harbor.yaml, then harbor apply):\n    deny:\n")
 		for _, suggestion := range suggestions {
 			fmt.Fprintln(stdout, suggestion)

@@ -17,8 +17,8 @@ Usage:
   harbor serve [--addr :9090]                       run the gateway (env as for agent-harbor)
   harbor init [--file harbor.yaml] [--force]        write a starter policy file
   harbor apply [--file harbor.yaml] [--dry-run]     validate the policy file and summarize it
-  harbor audit [--high-risk] [--follow] [--json] [--limit N]
-  harbor why <traceId>
+  harbor audit [--local | --spool DIR] [--high-risk] [--follow] [--json] [--limit N]
+  harbor why [--local | --spool DIR] [--json] <traceId>
   harbor key issue <agentId> [--name N] [--ttl-seconds S]
   harbor key revoke <keyId>
   harbor key list [<agentId>]
@@ -28,10 +28,11 @@ Usage:
   harbor sync [--spool DIR] [--replay | --status]   upload events or inspect the local backlog
   harbor wrap add [flags] <client> <name>            wrap a stdio server for a client
   harbor wrap remove <client> <name>                 restore the unwrapped server
-  harbor review [--days N]                          usage recap and deny suggestions
+  harbor review [--local | --spool DIR] [--days N] [--json]  usage recap and deny suggestions
 
-Client flags (audit/why/key/sync): --url (HARBOR_URL, default http://127.0.0.1:9090),
---admin-key (HARBOR_ADMIN_KEY) sent as X-Admin-Key.
+Client flags (audit/why/key/sync/review): --url (HARBOR_URL, default http://127.0.0.1:9090),
+--admin-key (HARBOR_ADMIN_KEY) sent as X-Admin-Key. Local spool flags (audit/why/review):
+--local reads ~/.harbor/spool without contacting the server; --spool DIR selects a directory.
 
 Exit codes: 0 success, 2 usage/config error, 3 policy denial, 4 network failure.
 `

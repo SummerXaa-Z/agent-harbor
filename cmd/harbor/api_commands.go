@@ -130,6 +130,7 @@ type traceRow struct {
 func cmdAudit(args []string, stdout, stderr io.Writer) int {
 	flags := newFlagSet("audit", stderr)
 	clientFlags := addClientFlags(flags)
+	spoolFlags := addSpoolFlags(flags)
 	highRisk := flags.Bool("high-risk", false, "only high-risk (red-flagged) calls")
 	follow := flags.Bool("follow", false, "stream new events as they arrive")
 	jsonOut := flags.Bool("json", false, "raw JSON output")
@@ -137,30 +138,64 @@ func cmdAudit(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	client := clientFromFlags(clientFlags)
-	query := url.Values{}
-	query.Set("limit", fmt.Sprintf("%d", *limit))
-	if *highRisk {
-		query.Set("highRisk", "true")
+	if len(flags.Args()) != 0 {
+		fmt.Fprintln(stderr, "harbor audit: unexpected arguments")
+		return 2
+	}
+	if *limit <= 0 {
+		fmt.Fprintln(stderr, "harbor audit: --limit must be positive")
+		return 2
+	}
+	spoolDir, useLocal, err := resolveSpoolSource(flags, spoolFlags)
+	if err != nil {
+		fmt.Fprintf(stderr, "harbor audit: %v\n", err)
+		return 2
+	}
+	var fetchRows func() ([]traceRow, int)
+	if useLocal {
+		warnedDegraded := false
+		fetchRows = func() ([]traceRow, int) {
+			snap, err := loadLocalSpoolTraces(spoolDir)
+			if err != nil {
+				fmt.Fprintf(stderr, "harbor audit: %v\n", err)
+				return nil, 2
+			}
+			warnLocalSpoolHealth(stderr, snap, &warnedDegraded, !*follow)
+			return filterLocalAuditRows(snap.rows, *highRisk, *limit), 0
+		}
+	} else {
+		client := clientFromFlags(clientFlags)
+		query := url.Values{}
+		query.Set("limit", fmt.Sprintf("%d", *limit))
+		if *highRisk {
+			query.Set("highRisk", "true")
+		}
+		fetchRows = func() ([]traceRow, int) {
+			envelope, err := client.getJSON("/api/v1/audit/traces?" + query.Encode())
+			if err != nil {
+				fmt.Fprintf(stderr, "harbor audit: %v\n", err)
+				return nil, 4
+			}
+			if envelope.Error != "" {
+				fmt.Fprintf(stderr, "harbor audit: %s: %s\n", envelope.Error, envelope.Message)
+				if envelope.Code == http.StatusForbidden {
+					return nil, 3
+				}
+				return nil, 4
+			}
+			var rows []traceRow
+			if err := json.Unmarshal(envelope.Data, &rows); err != nil {
+				fmt.Fprintf(stderr, "harbor audit: decode traces: %v\n", err)
+				return nil, 4
+			}
+			return rows, 0
+		}
 	}
 	printed := map[string]bool{}
 	for {
-		envelope, err := client.getJSON("/api/v1/audit/traces?" + query.Encode())
-		if err != nil {
-			fmt.Fprintf(stderr, "harbor audit: %v\n", err)
-			return 4
-		}
-		if envelope.Error != "" {
-			fmt.Fprintf(stderr, "harbor audit: %s: %s\n", envelope.Error, envelope.Message)
-			if envelope.Code == http.StatusForbidden {
-				return 3
-			}
-			return 4
-		}
-		var rows []traceRow
-		if err := json.Unmarshal(envelope.Data, &rows); err != nil {
-			fmt.Fprintf(stderr, "harbor audit: decode traces: %v\n", err)
-			return 4
+		rows, code := fetchRows()
+		if code != 0 {
+			return code
 		}
 		newRows := 0
 		for _, row := range rows {
@@ -216,6 +251,8 @@ func formatTraceRow(row traceRow) string {
 func cmdWhy(args []string, stdout, stderr io.Writer) int {
 	flags := newFlagSet("why", stderr)
 	clientFlags := addClientFlags(flags)
+	spoolFlags := addSpoolFlags(flags)
+	jsonOut := flags.Bool("json", false, "raw JSON output")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -224,12 +261,41 @@ func cmdWhy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "harbor why: exactly one trace id required")
 		return 2
 	}
+	spoolDir, useLocal, err := resolveSpoolSource(flags, spoolFlags)
+	if err != nil {
+		fmt.Fprintf(stderr, "harbor why: %v\n", err)
+		return 2
+	}
+	if useLocal {
+		snap, err := loadLocalSpoolTraces(spoolDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "harbor why: %v\n", err)
+			return 2
+		}
+		warnedDegraded := false
+		warnLocalSpoolHealth(stderr, snap, &warnedDegraded, true)
+		for _, row := range snap.rows {
+			if row.ID == rest[0] {
+				writeWhyTrace(stdout, row, *jsonOut)
+				return 0
+			}
+		}
+		fmt.Fprintf(stderr, "harbor why: trace %s not found\n", rest[0])
+		return 2
+	}
 	client := clientFromFlags(clientFlags)
 	query := url.Values{}
 	query.Set("traceId", rest[0])
 	envelope, err := client.getJSON("/api/v1/audit/traces?" + query.Encode())
 	if err != nil {
 		fmt.Fprintf(stderr, "harbor why: %v\n", err)
+		return 4
+	}
+	if envelope.Error != "" {
+		fmt.Fprintf(stderr, "harbor why: %s: %s\n", envelope.Error, envelope.Message)
+		if envelope.Code == http.StatusForbidden {
+			return 3
+		}
 		return 4
 	}
 	var rows []traceRow
@@ -241,7 +307,15 @@ func cmdWhy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "harbor why: trace %s not found\n", rest[0])
 		return 2
 	}
-	row := rows[0]
+	writeWhyTrace(stdout, rows[0], *jsonOut)
+	return 0
+}
+
+func writeWhyTrace(stdout io.Writer, row traceRow, jsonOut bool) {
+	if jsonOut {
+		fmt.Fprintln(stdout, string(mustMarshal(row)))
+		return
+	}
 	fmt.Fprintf(stdout, "trace    %s\n", row.ID)
 	fmt.Fprintf(stdout, "when     %s\n", row.CreatedAt.Local().Format("2006-01-02 15:04:05 MST"))
 	fmt.Fprintf(stdout, "caller   %s -> %s (%s)\n", coalesce(row.CallerID, "-"), row.TargetID, coalesce(row.RouteKey, "call"))
@@ -265,7 +339,6 @@ func cmdWhy(args []string, stdout, stderr io.Writer) int {
 	if row.ArgsDigest != "" {
 		fmt.Fprintf(stdout, "args     %s (digest only; the payload is not stored)\n", row.ArgsDigest)
 	}
-	return 0
 }
 
 func cmdKey(args []string, stdout, stderr io.Writer) int {

@@ -13,6 +13,7 @@ import { useRedesignI18n } from "../../hooks/useRedesignI18n";
 import { accessContextComplete, readinessFilterFromContext } from "../../model/accessContext";
 import type { RuntimeValidationBlocker } from "../../model/runtimeValidation";
 import { apiErrorPresentation } from "../../model/apiErrorCategory";
+import { targetProbeCapability } from "../../model/dataStatus";
 import { absolutizeHandoffConfig, defaultTokenTtl, goLiveLegs, handoffShellSnippet, readinessCheckCount, tokenTtlOptions } from "../../model/goLive";
 import { maskSecret } from "../../model/secretMask";
 import { userHash, viewLabelKey } from "../../router";
@@ -51,11 +52,13 @@ export function GoLiveView({ data, onRetry, params, session }: UserViewProps) {
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [readinessKey, setReadinessKey] = useState(0);
   const target = consoleData?.agents.find((agent) => agent.id === context.targetId);
-  const mcpEndpoint = typeof target?.channelConfig?.endpoint === "string" ? target.channelConfig.endpoint : "";
+  const targetId = target?.channelType === "mcp" ? target.id : "";
+  const probeSupported = data.capabilities.has(targetProbeCapability);
   const diagnostics = useConnectionDiagnostics({
     liveDataLoaded: live,
     loadError: data.failed ? apiErrorPresentation(t, language, data.error, "error.consoleDataUnavailable").detail : "",
-    mcpEndpoint,
+    probeSupported,
+    targetId,
   });
   const handoff = useAccessHandoffController({
     adminKey: "",
@@ -73,13 +76,17 @@ export function GoLiveView({ data, onRetry, params, session }: UserViewProps) {
   // backend can audit (evaluation finding 6).
   const [configPreviewOpen, setConfigPreviewOpen] = useState(false);
   const plaintextRef = useRef("");
-  const diagnosticsStarted = useRef(false);
+  const diagnosticsRun = diagnostics.run;
+  const diagnosticsKey = `${targetId}|${probeSupported ? "1" : "0"}`;
+  const diagnosticsStarted = useRef("");
 
   useEffect(() => {
-    if (!live || diagnosticsStarted.current || diagnostics.checking || diagnostics.status !== null) return;
-    diagnosticsStarted.current = true;
-    void diagnostics.run();
-  }, [diagnostics, live]);
+    if (!live) return;
+    if (!targetId && !accessContext.applicationsLoaded) return;
+    if (diagnosticsStarted.current === diagnosticsKey) return;
+    diagnosticsStarted.current = diagnosticsKey;
+    void diagnosticsRun();
+  }, [accessContext.applicationsLoaded, diagnosticsKey, diagnosticsRun, live, targetId]);
 
   useEffect(() => {
     if (!live || !complete) {

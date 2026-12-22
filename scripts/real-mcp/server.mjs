@@ -151,6 +151,6 @@ app.post("/mcp", async (req, res) => {
   }
 });
 
-app.listen(port, host, () => {
-  console.log(`real MCP SDK server listening on http://${host}:${port}/mcp`);
+const server = app.listen(port, host, () => {
+  console.log(`real MCP SDK server listening on http://${host}:${server.address().port}/mcp`);
 });

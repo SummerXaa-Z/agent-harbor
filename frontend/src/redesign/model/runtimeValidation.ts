@@ -1,5 +1,5 @@
 import { subjectIdExampleFromSelector } from "../../permissionPackages.ts";
-import type { Capability } from "../../types.ts";
+import type { Capability, McpRpcCallResult } from "../../types.ts";
 import type { AccessContext } from "./accessContext.ts";
 
 // The go-live readiness check requires one allowed and one denied gateway run
@@ -75,7 +75,7 @@ export function mcpToolsListPayload() {
   return {
     id: "tools-list",
     jsonrpc: "2.0" as const,
-    method: "tools/list",
+    method: "tools/list" as const,
   };
 }
 
@@ -83,9 +83,9 @@ export function mcpToolCallPayload(toolName: string) {
   return {
     id: `call-${toolName}`,
     jsonrpc: "2.0" as const,
-    method: "tools/call",
+    method: "tools/call" as const,
     params: {
-      arguments: {
+      arguments: toolName === "export_contracts" ? { format: "json" } : {
         query: "acme",
         status: "triaged",
         ticketId: "T-1000",
@@ -93,6 +93,34 @@ export function mcpToolCallPayload(toolName: string) {
       name: toolName,
     },
   };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// HTTP 200 can carry a JSON-RPC error, an MCP tool error or a gateway
+// acknowledgement. Only a matching MCP result counts as a successful probe.
+export function mcpProbeSucceeded(
+  request: { id: string; method: "tools/list" | "tools/call" },
+  { ok, status, payload }: McpRpcCallResult,
+): boolean {
+  if (!ok || status !== 200 || !isObject(payload) || payload.jsonrpc !== "2.0" || payload.id !== request.id || "error" in payload) {
+    return false;
+  }
+  const result = payload.result;
+  if (!isObject(result) || ("isError" in result && result.isError !== false)) return false;
+  if (request.method === "tools/list") {
+    return Array.isArray(result.tools) && result.tools.every((tool) => isObject(tool) && typeof tool.name === "string" && tool.name.trim());
+  }
+  if ("structuredContent" in result && !isObject(result.structuredContent)) return false;
+  if (!("content" in result)) return isObject(result.structuredContent);
+  return Array.isArray(result.content) && result.content.every((block) =>
+    isObject(block) && typeof block.type === "string" && (block.type !== "text" || typeof block.text === "string"));
+}
+
+export function isGatewayDenial({ ok, status, payload }: McpRpcCallResult): boolean {
+  return !ok && status === 403 && isObject(payload) && payload.code === 403 && payload.error === "PERMISSION_DENIED";
 }
 
 // How a finished validation sequence landed. A denied probe that is not

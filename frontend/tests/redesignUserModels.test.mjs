@@ -39,7 +39,14 @@ import {
 } from "../src/redesign/model/goLive.ts";
 import { rankTemplates, recommendedTemplateId, templateMatch } from "../src/redesign/model/templateMatch.ts";
 import { splitBlockedCapabilities, unclassifiedCapabilities } from "../src/redesign/model/capabilityGovernance.ts";
-import { buildRuntimeValidationReadiness, classifyRuntimeValidationRun } from "../src/redesign/model/runtimeValidation.ts";
+import {
+  buildRuntimeValidationReadiness,
+  classifyRuntimeValidationRun,
+  isGatewayDenial,
+  mcpProbeSucceeded,
+  mcpToolCallPayload,
+  mcpToolsListPayload,
+} from "../src/redesign/model/runtimeValidation.ts";
 import {
   DEMO_ACTOR,
   holderScopedCallers,
@@ -299,6 +306,37 @@ test("runtime validation readiness plans probes and lists blockers in order", ()
 
   const noSubject = buildRuntimeValidationReadiness({ ...base, context: { callerInstanceId: "caller-a", subjectSelector: "", targetId: "target-a" } });
   assert.deepEqual(noSubject.blockers, ["requiresSubject"]);
+});
+
+test("runtime probes require matching, successful JSON-RPC responses even on HTTP 200", () => {
+  const list = mcpToolsListPayload();
+  const call = mcpToolCallPayload("lookup");
+  const response = (id, result) => ({ ok: true, status: 200, payload: { jsonrpc: "2.0", id, result } });
+  const tools = { tools: [{ name: "lookup" }] };
+  const output = { content: [{ type: "text", text: "ok" }], isError: false };
+  assert.ok(mcpProbeSucceeded(list, response(list.id, tools)));
+  assert.ok(mcpProbeSucceeded(call, response(call.id, output)));
+  assert.ok(mcpProbeSucceeded(call, response(call.id, { structuredContent: { value: 1 } })));
+  assert.equal(mcpProbeSucceeded(list, response(list.id, { tools: [null] })), false);
+  for (const [request, result] of [[list, tools], [call, output]]) {
+    const valid = response(request.id, result);
+    for (const payload of [
+      undefined, { code: 0, data: { status: "accepted" } },
+      { ...valid.payload, id: "other" }, { ...valid.payload, jsonrpc: "1.0" },
+      { ...valid.payload, error: { code: -32602 } }, { ...valid.payload, result: { ...result, isError: true } },
+      { ...valid.payload, result: null }, { ...valid.payload, result: {} },
+    ]) {
+      assert.equal(mcpProbeSucceeded(request, { ...valid, payload }), false);
+    }
+  }
+});
+
+test("runtime export uses a valid demo request and requires an actual gateway denial", () => {
+  assert.deepEqual(mcpToolCallPayload("export_contracts").params.arguments, { format: "json" });
+  const denied = { ok: false, status: 403, payload: { code: 403, error: "PERMISSION_DENIED" } };
+  assert.ok(isGatewayDenial(denied));
+  assert.equal(isGatewayDenial({ ...denied, payload: { code: 403, error: "OTHER" } }), false);
+  assert.equal(isGatewayDenial({ ...denied, status: 401 }), false);
 });
 
 test("classifyRuntimeValidationRun: an unexpected deny probe is a diagnosis, not an abort", () => {

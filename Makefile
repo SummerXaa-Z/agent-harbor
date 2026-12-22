@@ -71,6 +71,8 @@ help:
 	@printf '  make mock-mcp              Start the dependency-free mock MCP server for low-level tests\n'
 	@printf '  make real-mcp              Start the local official SDK MCP demo server\n'
 	@printf '  make demo                  Start API, real MCP, and web console for first-run evaluation\n'
+	@printf '  make approval-loop         Verify approval, real MCP calls, isolation, revocation and audit offline\n'
+	@printf '  make approval-browser      Exercise the console in local Playwright WebKit (no installs)\n'
 	@printf '  make evaluation-readiness  Generate the external evaluator walkthrough and feedback pack\n'
 	@printf '  make core-journey          Run the 10-minute local core journey scenario\n'
 	@printf '  make scenario-permission-package-approval Run the local approval-required permission package scenario\n'
@@ -183,6 +185,26 @@ real-mcp: real-mcp-deps
 demo: scripts/demo.sh
 	scripts/demo.sh
 
+# Both isolated journeys use only the local toolchain and module cache.
+define offline_approval_env
+	@set -eu; \
+	export GOENV=off GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOVCS='*:off' GOTELEMETRY=off; \
+	version="$$(awk '$$1 == "go" {print $$2}' go.mod)"; \
+	cache="$$(go env GOMODCACHE)"; \
+	pinned="$$cache/golang.org/toolchain@v0.0.1-go$$version.$$(go env GOHOSTOS)-$$(go env GOHOSTARCH)/bin/go"; \
+	if [[ ! -x "$$pinned" ]]; then pinned=go; fi; \
+	env -i PATH="$$PATH" HOME="$$HOME" GOMODCACHE="$$cache" GOENV=off GOWORK=off \
+		GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOVCS='*:off' GOTELEMETRY=off
+endef
+
+.PHONY: approval-loop approval-browser
+approval-loop:
+	$(offline_approval_env) AGENT_HARBOR_TEST_REAL_MCP=1 "$$pinned" test -mod=readonly -count=1 -v -run '^TestPermissionPackageApprovalLoop$$' ./internal/httpapi
+
+approval-browser:
+	$(offline_approval_env) GO_BINARY="$$pinned" NODE_PATH="$${NODE_PATH:-}" PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+		WEBKIT_EXECUTABLE_PATH="$${WEBKIT_EXECUTABLE_PATH:-}" node frontend/scripts/approval-browser.mjs
+
 evaluation-readiness: scripts/evaluation-readiness.sh
 	scripts/evaluation-readiness.sh
 
@@ -257,7 +279,10 @@ scenario-admin-tenant-boundary:
 scenario-admin-access-management:
 	bash scripts/scenario-admin-access-management.sh
 
-.PHONY: scenario-tenant-permission-center
+.PHONY: scenario-tenant-permission-center scenario-stdio-audit
+
+scenario-stdio-audit:
+	python3 scripts/stdio-audit-quickstart.py
 scenario-tenant-permission-center: build
 	bash scripts/scenario-tenant-permission-center.sh
 

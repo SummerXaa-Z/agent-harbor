@@ -289,11 +289,26 @@ func TestWrapSafetyRejectsMalformedState(t *testing.T) {
 	}
 }
 
+func canonicalWrapTestPath(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(parent, filepath.Base(abs))
+}
+
 func TestWrapSafetyCommitFailureRestoresFilesOrKeepsRecovery(t *testing.T) {
 	for _, failRollback := range []bool{false, true} {
 		t.Run(map[bool]string{false: "rollback", true: "retain-recovery"}[failRollback], func(t *testing.T) {
 			f := setupWrapFixture(t)
 			before := mustReadFile(t, f.config)
+			policyPath := canonicalWrapTestPath(t, f.policy)
+			configPath := canonicalWrapTestPath(t, f.config)
 			err := wrapTransactionWithWriter([]string{f.config, f.config + ".harbor.bak", f.state, f.policy}, func(write wrapWriteFunc) error {
 				for _, item := range []struct{ path, data string }{{f.state, "recovery"}, {f.config, "changed"}, {f.policy, "policy"}} {
 					if err := write(item.path, []byte(item.data)); err != nil {
@@ -302,7 +317,7 @@ func TestWrapSafetyCommitFailureRestoresFilesOrKeepsRecovery(t *testing.T) {
 				}
 				return nil
 			}, func(path string, data []byte) error {
-				if path == f.policy || (failRollback && path == f.config && string(data) == before) {
+				if path == policyPath || (failRollback && path == configPath && string(data) == before) {
 					return os.ErrPermission
 				}
 				return atomicWrapWrite(path, data)

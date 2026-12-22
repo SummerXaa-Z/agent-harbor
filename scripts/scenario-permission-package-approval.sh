@@ -74,11 +74,10 @@ request() {
     -H "Content-Type: application/json"
   )
 
-  if [[ -n "$admin_key" ]]; then
-    args+=(-H "X-Admin-Key: $admin_key")
-  fi
   if [[ -n "$bearer" ]]; then
     args+=(-H "Authorization: Bearer $bearer")
+  elif [[ -n "$admin_key" ]]; then
+    args+=(-H "X-Admin-Key: $admin_key")
   fi
   if [[ -n "$run_id" ]]; then
     args+=(-H "X-Run-Id: $run_id")
@@ -109,15 +108,6 @@ expect_status() {
       echo >&2
       echo "local MCP endpoints require: AGENT_HARBOR_ALLOW_UNAUTHENTICATED_ADMIN=true AGENT_HARBOR_ALLOW_PRIVATE_UPSTREAMS=true make run" >&2
     fi
-    exit 1
-  fi
-}
-
-expect_2xx() {
-  local label="$1"
-  if [[ "$HTTP_STATUS" != 2* ]]; then
-    echo "expected $label 2xx status, got $HTTP_STATUS" >&2
-    echo "$HTTP_BODY" >&2
     exit 1
   fi
 }
@@ -265,18 +255,14 @@ elif kind == "mcp-approval-resolution-write":
     }
 elif kind == "tools-call":
     tool = sys.argv[2]
+    arguments = {"ticketId": "T-1000", "status": "triaged"}
+    if tool == "export_contracts":
+        arguments = {"format": "json"}
     body = {
         "jsonrpc": "2.0",
         "id": f"call-{tool}",
         "method": "tools/call",
-        "params": {
-            "name": tool,
-            "arguments": {
-                "ticketId": "T-1000",
-                "status": "triaged",
-                "query": "acme",
-            },
-        },
+        "params": {"name": tool, "arguments": arguments},
     }
 else:
     raise SystemExit(f"unknown body kind: {kind}")
@@ -1037,24 +1023,52 @@ print("tools/list filtering verified")
 PY
 }
 
-assert_trace_decision() {
-  local expected_decision="$1"
-  local expected_capability_id="${2:-}"
-  RESPONSE_BODY="$HTTP_BODY" python3 - "$expected_decision" "$expected_capability_id" <<'PY'
+assert_tool_result() {
+  RESPONSE_BODY="$HTTP_BODY" python3 - "$MCP_SERVER_MODE" "$WRITE_TOOL" <<'PY'
 import json
 import os
 import sys
 
+mode, tool = sys.argv[1:]
+rpc = json.loads(os.environ["RESPONSE_BODY"])
+result = rpc.get("result") or {}
+if rpc.get("jsonrpc") != "2.0" or rpc.get("id") != f"call-{tool}" or "error" in rpc or result.get("isError"):
+    raise SystemExit("expected a successful MCP tools/call response")
+content = result.get("content") or []
+if not content or content[0].get("type") != "text" or not content[0].get("text"):
+    raise SystemExit("missing MCP tool result")
+if mode == "real" and tool == "update_ticket":
+    receipt = json.loads(content[0]["text"])
+    if (receipt.get("source") != "real-mcp-sdk" or receipt.get("updated") is not True
+            or receipt.get("ticketId") != "T-1000" or receipt.get("status") != "triaged"):
+        raise SystemExit("unexpected SDK ticket update receipt")
+    print("real-mcp-sdk ticket update receipt verified")
+PY
+}
+
+assert_trace_decision() {
+  RESPONSE_BODY="$HTTP_BODY" python3 - "$1" "$2" "$RUN_ID-$1" "$CALLER_ID" "$TARGET_ID" "$CHILD_TENANT_ID" "$WORKSPACE_ID" "$SUBJECT_ID" <<'PY'
+import json
+import os
+import sys
+
+decision, capability, run, caller, target, tenant, workspace, subject = sys.argv[1:]
 rows = json.loads(os.environ["RESPONSE_BODY"])["data"]
-expected_decision, expected_capability_id = sys.argv[1:3]
-if not rows:
-    raise SystemExit("expected at least one trace")
+if len(rows) != 1:
+    raise SystemExit(f"expected one trace for {run}, got {len(rows)}")
 trace = rows[0]
-if trace.get("decision") != expected_decision:
-    raise SystemExit(f"trace decision={trace.get('decision')!r} want {expected_decision!r}; trace={trace}")
-if expected_capability_id and trace.get("capabilityId") != expected_capability_id:
-    raise SystemExit(f"trace capabilityId={trace.get('capabilityId')!r} want {expected_capability_id!r}; trace={trace}")
-print(f"{expected_decision} trace record verified")
+expected = {
+    "decision": decision, "capabilityId": capability, "runId": run, "callerAgentId": caller,
+    "targetAgentId": target, "tenantId": tenant, "workspaceId": workspace, "subjectId": subject,
+    "routeType": "mcp", "routeKey": "tools/call",
+}
+for field, value in expected.items():
+    if trace.get(field) != value:
+        raise SystemExit(f"{run}: trace {field} mismatch")
+upstream = (trace.get("upstreamAttempts", 0), trace.get("upstreamStatus", 0))
+if upstream != ((1, 200) if decision == "allowed" else (0, 0)):
+    raise SystemExit(f"{run}: unexpected upstream attempts/status {upstream}")
+print(f"{decision} trace record verified")
 PY
 }
 
@@ -1527,14 +1541,19 @@ assert_tools_list_filtered
 
 request POST "/api/v1/mcp/agents/$TARGET_ID/rpc" "$(json_body tools-call "$DENIED_TOOL")" "$AGENT_KEY" "$RUN_ID-denied" "$SUBJECT_ID"
 expect_status 403 "deny blocked tools/call"
+if [[ "$(json_get error)" != "PERMISSION_DENIED" ]]; then
+  echo "expected a permission denial for the blocked tool" >&2
+  exit 1
+fi
 echo "denied blocked tool: $DENIED_TOOL"
 
 request GET "/api/v1/audit/traces?runId=$RUN_ID-denied"
 expect_status 200 "list denied trace"
-assert_trace_decision "denied"
+assert_trace_decision "denied" "$DENIED_CAPABILITY_ID"
 
 request POST "/api/v1/mcp/agents/$TARGET_ID/rpc" "$(json_body tools-call "$WRITE_TOOL")" "$AGENT_KEY" "$RUN_ID-allowed" "$SUBJECT_ID"
-expect_2xx "allow approved tools/call"
+expect_status 200 "allow approved tools/call"
+assert_tool_result
 echo "allowed approved tool: $WRITE_TOOL"
 
 request GET "/api/v1/audit/traces?runId=$RUN_ID-allowed"

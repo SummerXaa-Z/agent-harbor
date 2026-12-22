@@ -195,6 +195,7 @@ func (p *Pump) interceptToolCall(line []byte) (string, bool) {
 		RuleRef:    decision.RuleRef,
 		ArgsDigest: digestArguments(request.Params.Arguments),
 		RiskFlags:  policy.NameRiskFlags(tool),
+		Outcome:    "denied",
 		CreatedAt:  p.options.Now().UTC(),
 		Source:     "wrap",
 	})

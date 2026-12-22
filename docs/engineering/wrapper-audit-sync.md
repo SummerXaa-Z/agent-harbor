@@ -32,6 +32,11 @@ remains HTTP-only. For automatic config wiring, use `harbor wrap add --agent-id 
 ./bin/harbor sync --spool ./audit-spool
 ./bin/harbor audit --json
 ./bin/harbor why <trace-id>
+
+# Or inspect the local spool directly without running the server:
+./bin/harbor audit --local
+./bin/harbor why --spool ./audit-spool <trace-id>
+./bin/harbor review --spool ./audit-spool --days 7
 ```
 
 `--url` and `--admin-key` are also supported. Prefer the environment for the key
